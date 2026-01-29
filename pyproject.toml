@@ -1,0 +1,42 @@
+[tool.poetry]
+name = "prompt-agent"
+version = "0.1.0"
+description = "Agentic Prompt Optimizer and Tour Data Loader"
+authors = ["Your Name <your.email@example.com>"]
+readme = "README.md"
+package-mode = false
+
+[tool.poetry.dependencies]
+python = "^3.11"
+langchain = "^0.1.0"
+langchain-openai = "^0.1.0"
+openai = "^1.0.0"
+pandas = "^2.0.0"
+python-dotenv = "^1.0.0"
+pyspark = {version = "^3.5.0", extras = ["connect"]}
+delta-spark = "^3.3.0"
+pydantic = "^2.11.3"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3.4"
+pytest-cov = "^6.0.0"
+black = "^24.0.0"
+ruff = "^0.14.6"
+mypy = "^1.14.1"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.black]
+line-length = 100
+target-version = ['py311']
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true

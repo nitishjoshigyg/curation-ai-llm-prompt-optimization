@@ -926,7 +926,7 @@ def cache_spark_df_as_json(df: DataFrame, cache_path: str) -> list[dict]:
 
 def get_curation_samples(
     spark: SparkSession,
-    table_name: str = "production.db_mirror_dbz.curation_check_samples",
+    table_name: str = "production.curation_ai.dim_curation_check_sample_labels_history",
     curation_id_col: str = CURATION_ID_COL,
     tour_id_col: str = SAMPLE_TOUR_ID_COL,
     update_timestamp_col: str = "update_timestamp",

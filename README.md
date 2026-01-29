@@ -12,20 +12,50 @@ An intelligent system that iteratively improves prompts for binary classificatio
 
 ## Installation
 
+### Using Poetry (Recommended)
+
+1. **Install Poetry** (if not already installed):
+   ```bash
+   curl -sSL https://install.python-poetry.org | python3 -
+   # Or: pip install poetry
+   # Or: brew install poetry  # macOS
+   ```
+
+2. **Install dependencies and activate shell**:
+   ```bash
+   poetry install
+   poetry shell
+   ```
+
+   Or use the setup script:
+   ```bash
+   ./setup.sh
+   poetry shell
+   ```
+
+3. **Set your OpenAI API key**:
+   ```bash
+   export OPENAI_API_KEY="your-api-key-here"
+   ```
+
+   Or create a `.env` file:
+   ```
+   OPENAI_API_KEY=your-api-key-here
+   ```
+
+### Using pip (Alternative)
+
 1. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
+   ```bash
+   pip install -r requirements.txt
+   ```
 
 2. Set your OpenAI API key:
-```bash
-export OPENAI_API_KEY="your-api-key-here"
-```
+   ```bash
+   export OPENAI_API_KEY="your-api-key-here"
+   ```
 
-Or create a `.env` file:
-```
-OPENAI_API_KEY=your-api-key-here
-```
+See `POETRY_SETUP.md` for detailed Poetry setup instructions.
 
 ## Usage
 

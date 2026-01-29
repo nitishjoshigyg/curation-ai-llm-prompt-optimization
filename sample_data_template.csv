@@ -1,0 +1,5 @@
+input,label
+"This is an example input that follows the guidelines",yes
+"This is an example input that violates the guidelines",no
+"Another compliant example",yes
+"Another non-compliant example",no

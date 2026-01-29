@@ -8,21 +8,17 @@ env/
 venv/
 ENV/
 .venv
+poetry.lock
 
 # Environment variables
 .env
 .env.local
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
+.envrc.spark-connect
 
 # Data files
 *.csv
 !example_data.csv
+!sample_data_template.csv
 
 # Results
 results.json
@@ -32,3 +28,24 @@ results.json
 # OS
 .DS_Store
 Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Cache
+/tmp/
+*.cache
+.pytest_cache/
+.coverage
+htmlcov/
+
+# MLflow
+mlruns/
+
+# Spark
+spark-warehouse/
+metastore_db/
