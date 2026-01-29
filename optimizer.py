@@ -284,12 +284,13 @@ class PromptOptimizer:
                 print(f"\n--- Iteration {iteration} ---")
                 print(f"Testing current prompt...")
                 
-                # Test current prompt (track tokens/costs)
+                # Test current prompt (track tokens/costs) - with parallel batch processing
                 results, metrics, test_cb = self.tester.test_prompt(
                     current_prompt, 
                     test_data,
                     use_tour_format=use_tour_format,
-                    content_template=content_template
+                    content_template=content_template,
+                    max_concurrency=32
                 )
                 
                 # Accumulate token usage and costs from testing

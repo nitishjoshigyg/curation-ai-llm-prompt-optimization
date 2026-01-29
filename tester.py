@@ -110,7 +110,8 @@ class PromptTester:
         prompt: str, 
         test_data: List[Dict[str, Union[str, Dict]]],
         use_tour_format: bool = False,
-        content_template: Optional[str] = None
+        content_template: Optional[str] = None,
+        max_concurrency: int = 32
     ) -> Tuple[List[PredictionResult], EvaluationMetrics, Any]:
         """
         Test a prompt against labeled data.
@@ -121,6 +122,7 @@ class PromptTester:
             use_tour_format: If True, expects Tour objects and uses ChatPromptTemplate
             content_template: Template for formatting tour content (f-string format)
                             Default: Uses standard tour content template
+            max_concurrency: Maximum number of parallel LLM calls (default: 32)
             
         Returns:
             Tuple of (prediction_results, metrics, callback_handler)
@@ -142,8 +144,12 @@ class PromptTester:
     <voucher_information>{voucher_information}</voucher_information>
 </activity>"""
             
-            # Create ChatPromptTemplate if using tour format
+            # Prepare inputs for batch processing
+            inputs_for_batch = []
+            metadata = []  # Store metadata for each input (label, tour_id, etc.)
+            
             if use_tour_format:
+                # Create ChatPromptTemplate for tour format
                 chat_prompt = ChatPromptTemplate.from_messages(
                     [
                         ("system", prompt),
@@ -151,42 +157,96 @@ class PromptTester:
                     ],
                     template_format="f-string",
                 )
-            
-            for item in test_data:
-                # Extract input and label
-                tour_data = item.get('tour') or item.get('input')
-                true_label = item['label'].strip().lower()
                 
-                if use_tour_format and tour_data:
-                    # Format tour data and use ChatPromptTemplate
-                    try:
-                        formatted_tour = collate_tour_data(tour_data)
-                        
-                        # Invoke LLM with formatted prompt
-                        messages = chat_prompt.format_messages(**formatted_tour)
-                        response = self.llm.invoke(messages)
-                        predicted_label = self._extract_label(response.content)
-                        
-                        # Store tour_id if available for reference
-                        input_text = str(tour_data.get('tour_id', 'tour_data')) if isinstance(tour_data, dict) else str(tour_data)
-                    except Exception as e:
-                        print(f"Error predicting for tour: {e}")
-                        predicted_label = "unknown"
-                        input_text = "error"
-                else:
-                    # Simple text input (original behavior)
+                # Prepare batch inputs
+                for item in test_data:
+                    tour_data = item.get('tour') or item.get('input')
+                    true_label = item['label'].strip().lower()
+                    
+                    if tour_data:
+                        try:
+                            formatted_tour = collate_tour_data(tour_data)
+                            messages = chat_prompt.format_messages(**formatted_tour)
+                            inputs_for_batch.append(messages)
+                            
+                            # Store metadata
+                            input_text = str(tour_data.get('tour_id', 'tour_data')) if isinstance(tour_data, dict) else str(tour_data)
+                            metadata.append({
+                                'true_label': true_label,
+                                'input_text': input_text,
+                                'tour_data': tour_data
+                            })
+                        except Exception as e:
+                            print(f"Error preparing tour for batch: {e}")
+                            # Add empty input and mark as error
+                            inputs_for_batch.append([])
+                            metadata.append({
+                                'true_label': true_label,
+                                'input_text': 'error',
+                                'tour_data': tour_data,
+                                'error': str(e)
+                            })
+                    else:
+                        inputs_for_batch.append([])
+                        metadata.append({
+                            'true_label': true_label,
+                            'input_text': 'no_data',
+                            'tour_data': None
+                        })
+                
+                # Batch invoke LLM calls in parallel
+                print(f"Making {len(inputs_for_batch)} parallel LLM calls (max_concurrency={max_concurrency})...")
+                responses = self.llm.batch(
+                    inputs_for_batch,
+                    config={"max_concurrency": max_concurrency},
+                    return_exceptions=True
+                )
+            else:
+                # Simple text input format - prepare batch inputs
+                for item in test_data:
+                    tour_data = item.get('tour') or item.get('input')
+                    true_label = item['label'].strip().lower()
                     input_text = str(tour_data) if tour_data else item.get('input', '')
                     
                     # Create the full prompt with input
                     full_prompt = f"{prompt}\n\nInput: {input_text}\n\nResponse:"
+                    inputs_for_batch.append(full_prompt)
                     
-                    # Get prediction from LLM
-                    try:
-                        response = self.llm.invoke(full_prompt)
+                    metadata.append({
+                        'true_label': true_label,
+                        'input_text': input_text,
+                        'tour_data': tour_data
+                    })
+                
+                # Batch invoke LLM calls in parallel
+                print(f"Making {len(inputs_for_batch)} parallel LLM calls (max_concurrency={max_concurrency})...")
+                responses = self.llm.batch(
+                    inputs_for_batch,
+                    config={"max_concurrency": max_concurrency},
+                    return_exceptions=True
+                )
+            
+            # Process batch responses - skip failed tours
+            skipped_count = 0
+            for i, (response, meta) in enumerate(zip(responses, metadata)):
+                true_label = meta['true_label']
+                input_text = meta['input_text']
+                
+                # Skip tours that failed (exceptions)
+                if isinstance(response, Exception):
+                    skipped_count += 1
+                    continue  # Skip this tour and move on
+                
+                # Extract label from response
+                try:
+                    if hasattr(response, 'content'):
                         predicted_label = self._extract_label(response.content)
-                    except Exception as e:
-                        print(f"Error predicting for input: {e}")
-                        predicted_label = "unknown"
+                    else:
+                        predicted_label = self._extract_label(str(response))
+                except Exception as e:
+                    # If label extraction fails, skip this tour
+                    skipped_count += 1
+                    continue
                 
                 # Determine prediction type
                 is_correct = (predicted_label == true_label)
@@ -201,6 +261,9 @@ class PromptTester:
                         prediction_type=prediction_type
                     )
                 )
+            
+            if skipped_count > 0:
+                print(f"Warning: Skipped {skipped_count} tours due to errors")
             
             # Calculate metrics
             metrics = self._calculate_metrics(prediction_results)
