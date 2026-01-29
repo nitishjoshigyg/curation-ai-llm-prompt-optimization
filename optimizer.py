@@ -5,6 +5,16 @@ Coordinates testing, evaluation, and improvement iterations.
 
 from typing import List, Dict, Optional, Union
 import json
+import os
+import tempfile
+
+import mlflow
+from mlflow.tracking import MlflowClient
+import pandas as pd
+import matplotlib
+matplotlib.use('Agg')  # Use non-interactive backend
+import matplotlib.pyplot as plt
+import seaborn as sns
 
 from models import EvaluationMetrics, PredictionResult
 from tester import PromptTester
@@ -26,6 +36,38 @@ class PromptOptimizer:
         self.improver = PromptImprover(model_name=improve_model, temperature=improve_temperature)
         self.history = []
     
+    def _create_confusion_matrix_plot(
+        self,
+        tp: int,
+        tn: int,
+        fp: int,
+        fn: int,
+        output_file: str,
+        iteration: int
+    ):
+        """Create a confusion matrix visualization."""
+        # Create confusion matrix array
+        cm = [[tn, fp], [fn, tp]]
+        
+        # Create figure
+        plt.figure(figsize=(8, 6))
+        sns.heatmap(
+            cm,
+            annot=True,
+            fmt='d',
+            cmap='Blues',
+            xticklabels=['Predicted: No', 'Predicted: Yes'],
+            yticklabels=['Actual: No', 'Actual: Yes'],
+            cbar_kws={'label': 'Count'}
+        )
+        plt.title(f'Confusion Matrix - Iteration {iteration}\n'
+                  f'TP={tp}, TN={tn}, FP={fp}, FN={fn}')
+        plt.ylabel('True Label')
+        plt.xlabel('Predicted Label')
+        plt.tight_layout()
+        plt.savefig(output_file, dpi=150, bbox_inches='tight')
+        plt.close()
+    
     def optimize(
         self,
         initial_prompt: str,
@@ -34,7 +76,11 @@ class PromptOptimizer:
         min_improvement_threshold: float = 0.01,
         target_f1: Optional[float] = None,
         use_tour_format: bool = False,
-        content_template: Optional[str] = None
+        content_template: Optional[str] = None,
+        mlflow_tracking_uri: str = "databricks",
+        mlflow_experiment_name: str = "/Shared/prompt-agent-experiments",
+        run_name: Optional[str] = None,
+        limit: Optional[int] = None
     ) -> Dict:
         """
         Optimize a prompt iteratively.
@@ -54,6 +100,7 @@ class PromptOptimizer:
         # Load labeled data
         print(f"Loading labeled data from {labeled_data_path}...")
         test_data = load_labeled_data(labeled_data_path)
+        original_count = len(test_data)
         
         # Auto-detect tour format if not explicitly set
         if not use_tour_format and len(test_data) > 0:
@@ -63,101 +110,402 @@ class PromptOptimizer:
                 use_tour_format = True
                 print("Detected Tour format in data")
         
+        # Limit number of samples if specified
+        if limit is not None and limit > 0:
+            test_data = test_data[:limit]
+            print(f"Limited to {len(test_data)} samples (from {original_count} total)")
+        
         # Check if labels are missing and warn
         missing_labels = sum(1 for item in test_data if not item.get('label') or item.get('label') == 'unknown')
         if missing_labels > 0:
             print(f"Warning: {missing_labels} items are missing labels")
         
-        print(f"Loaded {len(test_data)} samples")
+        print(f"Using {len(test_data)} samples for optimization")
+        
+        # Setup MLflow
+        mlflow.set_tracking_uri(mlflow_tracking_uri)
+        if mlflow_tracking_uri == "databricks":
+            print("Using Databricks MLflow tracking")
+        elif mlflow_tracking_uri.startswith("./") or (mlflow_tracking_uri.startswith("/") and mlflow_tracking_uri != "databricks"):
+            print(f"Using local MLflow tracking ({mlflow_tracking_uri})")
+        else:
+            print(f"Using MLflow tracking URI: {mlflow_tracking_uri}")
+        
+        # Validate experiment name
+        if not mlflow_experiment_name or str(mlflow_experiment_name).strip() == "" or str(mlflow_experiment_name) == "None":
+            raise ValueError(f"Invalid experiment name: {mlflow_experiment_name}")
+        
+        experiment_to_use = str(mlflow_experiment_name).strip()
+        
+        # For Databricks, ensure we have an absolute workspace path
+        if mlflow_tracking_uri == "databricks":
+            # If it's not already an absolute path, convert it
+            if not experiment_to_use.startswith("/"):
+                # Convert simple name to Shared workspace path
+                experiment_to_use = f"/Shared/{experiment_to_use}"
+                print(f"Converted to Databricks workspace path: {experiment_to_use}")
+        
+        # Set experiment - MLflow will create it if it doesn't exist
+        try:
+            mlflow.set_experiment(experiment_to_use)
+            print(f"Experiment: {experiment_to_use}")
+        except Exception as e:
+            # If set_experiment fails, try creating it explicitly
+            print(f"Setting experiment failed, attempting to create: {experiment_to_use}")
+            print(f"Error: {e}")
+            try:
+                client = mlflow.tracking.MlflowClient()
+                experiment_id = client.create_experiment(experiment_to_use)
+                mlflow.set_experiment(experiment_to_use)
+                print(f"Created experiment: {experiment_to_use} (ID: {experiment_id})")
+            except Exception as create_error:
+                create_error_str = str(create_error).lower()
+                # If creation fails due to parent directory, try alternative paths
+                if "does not exist" in create_error_str or "parent directory" in create_error_str or "invalid experiment name" in create_error_str:
+                    if mlflow_tracking_uri == "databricks":
+                        # Extract just the experiment name
+                        exp_name = experiment_to_use.split("/")[-1]
+                        
+                        # Try alternative paths
+                        alternative_paths = [
+                            f"/Shared/prompt-agent/{exp_name}",  # Simpler Shared path
+                            f"/Users/{exp_name}",  # Direct Users path
+                        ]
+                        
+                        success = False
+                        for alt_path in alternative_paths:
+                            try:
+                                print(f"Trying alternative path: {alt_path}")
+                                mlflow.set_experiment(alt_path)
+                                experiment_to_use = alt_path
+                                print(f"✓ Successfully using experiment: {experiment_to_use}")
+                                success = True
+                                break
+                            except Exception as alt_error:
+                                continue
+                        
+                        if not success:
+                            # Provide helpful error message
+                            print(f"\n❌ Could not create experiment. Databricks requires an absolute workspace path.")
+                            print(f"\nAttempted path: {experiment_to_use}")
+                            print(f"\nOptions to fix:")
+                            print(f"  1. Create the directory structure in Databricks:")
+                            print(f"     - Go to Databricks Workspace")
+                            print(f"     - Navigate to /Shared/sdp/prompt-agent/")
+                            print(f"     - Create the directory if it doesn't exist")
+                            print(f"  2. Use a different experiment path:")
+                            print(f"     --mlflow-experiment '/Users/<your-username>/{exp_name}'")
+                            print(f"     --mlflow-experiment '/Shared/prompt-agent/{exp_name}'")
+                            raise create_error
+                    else:
+                        raise
+                else:
+                    print(f"Error creating experiment: {create_error}")
+                    raise
         
         current_prompt = initial_prompt
         best_f1 = 0.0
         best_prompt = initial_prompt
         best_metrics = None
+        initial_metrics = None  # Store initial iteration metrics
         
         print("\n" + "="*80)
         print("Starting Prompt Optimization")
         print("="*80)
         
-        for iteration in range(1, max_iterations + 1):
-            print(f"\n--- Iteration {iteration} ---")
-            print(f"Testing current prompt...")
+        # Start MLflow run
+        with mlflow.start_run(run_name=run_name) as run:
+            run_id = run.info.run_id
+            print(f"MLflow Run ID: {run_id}")
             
-            # Test current prompt
-            results, metrics = self.tester.test_prompt(
-                current_prompt, 
-                test_data,
-                use_tour_format=use_tour_format,
-                content_template=content_template
-            )
+            # Initialize cumulative token and cost tracking
+            total_prompt_tokens = 0
+            total_completion_tokens = 0
+            total_tokens = 0
+            total_cost = 0.0
+            total_requests = 0
             
-            print(f"\nMetrics:")
-            print(f"  Precision: {metrics.precision:.3f}")
-            print(f"  Recall: {metrics.recall:.3f}")
-            print(f"  F1 Score: {metrics.f1_score:.3f}")
-            print(f"  TP: {metrics.true_positives}, TN: {metrics.true_negatives}")
-            print(f"  FP: {metrics.false_positives}, FN: {metrics.false_negatives}")
+            # Log initial parameters
+            test_model_name = getattr(self.tester.llm, 'model_name', None) or getattr(self.tester.llm, 'model', 'unknown')
+            improve_model_name = getattr(self.improver.llm, 'model_name', None) or getattr(self.improver.llm, 'model', 'unknown')
             
-            # Track history
-            self.history.append({
-                'iteration': iteration,
-                'prompt': current_prompt,
-                'metrics': metrics,
-                'f1_score': metrics.f1_score
+            mlflow.log_params({
+                "max_iterations": max_iterations,
+                "min_improvement_threshold": min_improvement_threshold,
+                "target_f1": str(target_f1) if target_f1 else "None",
+                "use_tour_format": str(use_tour_format),
+                "test_model": str(test_model_name),
+                "improve_model": str(improve_model_name),
+                "data_path": labeled_data_path,
+                "num_tours": len(test_data),
+                "limit": str(limit) if limit else "None",
+                "original_num_samples": str(original_count) if limit else str(len(test_data))
             })
             
-            # Check if this is the best so far
-            if metrics.f1_score > best_f1:
-                best_f1 = metrics.f1_score
-                best_prompt = current_prompt
-                best_metrics = metrics
-                print(f"  ✓ New best F1 score!")
-            
-            # Check stopping conditions
-            if target_f1 and metrics.f1_score >= target_f1:
-                print(f"\n✓ Target F1 score ({target_f1}) reached!")
-                break
-            
-            if iteration == max_iterations:
-                print(f"\nMaximum iterations ({max_iterations}) reached.")
-                break
-            
-            # Check if improvement is significant
-            if iteration > 1:
-                prev_f1 = self.history[-2]['f1_score']
-                improvement = metrics.f1_score - prev_f1
-                if improvement < min_improvement_threshold:
-                    print(f"\nImprovement ({improvement:.4f}) below threshold ({min_improvement_threshold}).")
+            for iteration in range(1, max_iterations + 1):
+                print(f"\n--- Iteration {iteration} ---")
+                print(f"Testing current prompt...")
+                
+                # Test current prompt (track tokens/costs)
+                results, metrics, test_cb = self.tester.test_prompt(
+                    current_prompt, 
+                    test_data,
+                    use_tour_format=use_tour_format,
+                    content_template=content_template
+                )
+                
+                # Accumulate token usage and costs from testing
+                total_prompt_tokens += test_cb.prompt_tokens
+                total_completion_tokens += test_cb.completion_tokens
+                total_tokens += test_cb.total_tokens
+                total_cost += test_cb.total_cost
+                total_requests += test_cb.successful_requests
+                
+                print(f"\nMetrics:")
+                print(f"  Precision: {metrics.precision:.3f}")
+                print(f"  Recall: {metrics.recall:.3f}")
+                print(f"  F1 Score: {metrics.f1_score:.3f}")
+                print(f"  TP: {metrics.true_positives}, TN: {metrics.true_negatives}")
+                print(f"  FP: {metrics.false_positives}, FN: {metrics.false_negatives}")
+                
+                # Store initial iteration metrics for comparison
+                if iteration == 1:
+                    initial_metrics = metrics
+                
+                # Don't log per-iteration metrics as columns - only save confusion matrices as artifacts
+                # We'll log initial iteration and best iteration metrics at the end
+                
+                # Create and save confusion matrix
+                confusion_matrix_data = {
+                    "iteration": iteration,
+                    "true_positives": metrics.true_positives,
+                    "true_negatives": metrics.true_negatives,
+                    "false_positives": metrics.false_positives,
+                    "false_negatives": metrics.false_negatives,
+                    "total_samples": metrics.total_samples
+                }
+                
+                # Save confusion matrix as JSON
+                confusion_matrix_file = f"confusion_matrix_iteration_{iteration}.json"
+                with open(confusion_matrix_file, 'w') as f:
+                    json.dump(confusion_matrix_data, f, indent=2)
+                mlflow.log_artifact(confusion_matrix_file, artifact_path="confusion_matrices")
+                
+                # Create confusion matrix visualization
+                confusion_matrix_viz_file = f"confusion_matrix_iteration_{iteration}.png"
+                self._create_confusion_matrix_plot(
+                    metrics.true_positives,
+                    metrics.true_negatives,
+                    metrics.false_positives,
+                    metrics.false_negatives,
+                    confusion_matrix_viz_file,
+                    iteration
+                )
+                mlflow.log_artifact(confusion_matrix_viz_file, artifact_path="confusion_matrices")
+                
+                # Create predictions DataFrame
+                predictions_data = []
+                for i, result in enumerate(results):
+                    pred_item = {
+                        "iteration": iteration,
+                        "true_label": result.true_label,
+                        "predicted_label": result.predicted_label,
+                        "is_correct": result.is_correct,
+                        "prediction_type": result.prediction_type
+                    }
+                    
+                    # Add tour_id if available
+                    if use_tour_format and i < len(test_data):
+                        tour_item = test_data[i].get('tour', {})
+                        if isinstance(tour_item, dict):
+                            pred_item["tour_id"] = tour_item.get('tour_id', 'unknown')
+                        else:
+                            pred_item["tour_id"] = 'unknown'
+                    else:
+                        pred_item["tour_id"] = 'N/A'
+                    
+                    predictions_data.append(pred_item)
+                
+                # Save predictions for this iteration
+                predictions_df = pd.DataFrame(predictions_data)
+                predictions_file = f"predictions_iteration_{iteration}.json"
+                predictions_df.to_json(predictions_file, orient="records", indent=2)
+                mlflow.log_artifact(predictions_file, artifact_path="predictions")
+                
+                # Save prompt for this iteration
+                prompt_file = f"prompt_iteration_{iteration}.txt"
+                with open(prompt_file, 'w') as f:
+                    f.write(current_prompt)
+                mlflow.log_artifact(prompt_file, artifact_path="prompts")
+                
+                # Track history
+                self.history.append({
+                    'iteration': iteration,
+                    'prompt': current_prompt,
+                    'metrics': metrics,
+                    'f1_score': metrics.f1_score,
+                    'results': results
+                })
+                
+                # Check if this is the best so far (use >= to ensure first iteration always sets best_metrics)
+                if metrics.f1_score >= best_f1:
+                    if metrics.f1_score > best_f1:
+                        print(f"  ✓ New best F1 score!")
+                    best_f1 = metrics.f1_score
+                    best_prompt = current_prompt
+                    best_metrics = metrics
+                
+                # Check stopping conditions
+                if target_f1 and metrics.f1_score >= target_f1:
+                    print(f"\n✓ Target F1 score ({target_f1}) reached!")
                     break
+                
+                if iteration == max_iterations:
+                    print(f"\nMaximum iterations ({max_iterations}) reached.")
+                    break
+                
+                # Check if improvement is significant
+                if iteration > 1:
+                    prev_f1 = self.history[-2]['f1_score']
+                    improvement = metrics.f1_score - prev_f1
+                    if improvement < min_improvement_threshold:
+                        print(f"\nImprovement ({improvement:.4f}) below threshold ({min_improvement_threshold}).")
+                        break
+                
+                # Analyze errors and improve prompt (skip on last iteration)
+                if iteration < max_iterations:
+                    print(f"\nAnalyzing errors and improving prompt...")
+                    false_positives = [r for r in results if r.prediction_type == 'fp']
+                    false_negatives = [r for r in results if r.prediction_type == 'fn']
+                    correct_examples = [r for r in results if r.is_correct]
+                    
+                    improved_prompt, improve_cb = self.improver.analyze_and_improve(
+                        current_prompt=current_prompt,
+                        metrics=metrics,
+                        false_positives=false_positives,
+                        false_negatives=false_negatives,
+                        correct_examples=correct_examples,
+                        iteration=iteration
+                    )
+                    
+                    # Accumulate token usage and costs from improvement
+                    total_prompt_tokens += improve_cb.prompt_tokens
+                    total_completion_tokens += improve_cb.completion_tokens
+                    total_tokens += improve_cb.total_tokens
+                    total_cost += improve_cb.total_cost
+                    total_requests += improve_cb.successful_requests
+                    
+                    current_prompt = improved_prompt
+                    print(f"Prompt updated. Proceeding to next iteration...")
+                
+                # Don't log per-iteration token metrics as columns - only log final totals at the end
             
-            # Analyze errors and improve prompt
-            print(f"\nAnalyzing errors and improving prompt...")
-            false_positives = [r for r in results if r.prediction_type == 'fp']
-            false_negatives = [r for r in results if r.prediction_type == 'fn']
-            correct_examples = [r for r in results if r.is_correct]
+            # Create final predictions.json with all iterations
+            all_predictions = []
+            for hist_item in self.history:
+                iteration_num = hist_item['iteration']
+                results = hist_item.get('results', [])
+                
+                for i, result in enumerate(results):
+                    pred_item = {
+                        "iteration": iteration_num,
+                        "tour_id": "unknown",
+                        "true_label": result.true_label,
+                        "predicted_label": result.predicted_label,
+                        "is_correct": result.is_correct,
+                        "prediction_type": result.prediction_type
+                    }
+                    
+                    # Add tour_id if available
+                    if use_tour_format and i < len(test_data):
+                        tour_item = test_data[i].get('tour', {})
+                        if isinstance(tour_item, dict):
+                            pred_item["tour_id"] = tour_item.get('tour_id', 'unknown')
+                    
+                    all_predictions.append(pred_item)
             
-            improved_prompt = self.improver.analyze_and_improve(
-                current_prompt=current_prompt,
-                metrics=metrics,
-                false_positives=false_positives,
-                false_negatives=false_negatives,
-                correct_examples=correct_examples,
-                iteration=iteration
-            )
+            # Save final predictions.json
+            final_predictions_df = pd.DataFrame(all_predictions)
+            final_predictions_file = "predictions.json"
+            final_predictions_df.to_json(final_predictions_file, orient="records", indent=2)
+            mlflow.log_artifact(final_predictions_file)
             
-            current_prompt = improved_prompt
-            print(f"Prompt updated. Proceeding to next iteration...")
-        
-        print("\n" + "="*80)
-        print("Optimization Complete")
-        print("="*80)
-        print(f"\nBest F1 Score: {best_f1:.3f}")
-        print(f"Best Precision: {best_metrics.precision:.3f}")
-        print(f"Best Recall: {best_metrics.recall:.3f}")
-        
-        return {
-            'best_prompt': best_prompt,
-            'best_metrics': best_metrics,
-            'history': self.history,
-            'final_iteration': iteration
-        }
+            # Log initial iteration metrics (for comparison with best)
+            if initial_metrics:
+                mlflow.log_metrics({
+                    "initial_precision": initial_metrics.precision,
+                    "initial_recall": initial_metrics.recall,
+                    "initial_f1_score": initial_metrics.f1_score,
+                    "initial_true_positives": initial_metrics.true_positives,
+                    "initial_true_negatives": initial_metrics.true_negatives,
+                    "initial_false_positives": initial_metrics.false_positives,
+                    "initial_false_negatives": initial_metrics.false_negatives,
+                })
+            
+            # Log best iteration metrics
+            if best_metrics:
+                # Find which iteration had the best metrics
+                best_iteration_num = None
+                for hist_item in self.history:
+                    if hist_item['f1_score'] == best_f1:
+                        best_iteration_num = hist_item['iteration']
+                        break
+                
+                mlflow.log_metrics({
+                    "best_iteration": best_iteration_num if best_iteration_num else iteration,
+                    "best_precision": best_metrics.precision,
+                    "best_recall": best_metrics.recall,
+                    "best_f1_score": best_f1,
+                    "best_true_positives": best_metrics.true_positives,
+                    "best_true_negatives": best_metrics.true_negatives,
+                    "best_false_positives": best_metrics.false_positives,
+                    "best_false_negatives": best_metrics.false_negatives,
+                })
+            
+            # Log final cumulative token and cost metrics
+            mlflow.log_metrics({
+                "total_prompt_tokens": total_prompt_tokens,
+                "total_completion_tokens": total_completion_tokens,
+                "total_tokens": total_tokens,
+                "total_cost": total_cost,
+                "total_requests": total_requests,
+                "cost_per_tour": total_cost / len(test_data) if len(test_data) > 0 else 0.0,
+                "tokens_per_tour": total_tokens / len(test_data) if len(test_data) > 0 else 0.0,
+            })
+            
+            # Save best prompt
+            if best_metrics:
+                best_prompt_file = "best_prompt.txt"
+                with open(best_prompt_file, 'w') as f:
+                    f.write(best_prompt)
+                mlflow.log_artifact(best_prompt_file)
+            
+            print("\n" + "="*80)
+            print("Optimization Complete")
+            print("="*80)
+            if best_metrics:
+                print(f"\nBest F1 Score: {best_f1:.3f}")
+                print(f"Best Precision: {best_metrics.precision:.3f}")
+                print(f"Best Recall: {best_metrics.recall:.3f}")
+            else:
+                print("\nNo metrics recorded.")
+            print(f"\nMLflow Run ID: {run_id}")
+            print(f"View results at: {mlflow.get_tracking_uri()}")
+            
+            # Clean up temporary files
+            for i in range(1, iteration + 1):
+                try:
+                    os.remove(f"predictions_iteration_{i}.json")
+                    os.remove(f"prompt_iteration_{i}.txt")
+                    os.remove(f"confusion_matrix_iteration_{i}.json")
+                    os.remove(f"confusion_matrix_iteration_{i}.png")
+                except FileNotFoundError:
+                    pass
+            
+            return {
+                'best_prompt': best_prompt,
+                'best_metrics': best_metrics,
+                'history': self.history,
+                'final_iteration': iteration,
+                'mlflow_run_id': run_id
+            }

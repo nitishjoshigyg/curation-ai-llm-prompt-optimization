@@ -24,6 +24,10 @@ def main():
     parser.add_argument("--use-tour-format", action="store_true", help="Use Tour object format (expects tour data in JSON)")
     parser.add_argument("--content-template", type=str, default=None, help="Custom template for formatting tour content")
     parser.add_argument("--labels", type=str, default=None, help="Path to labels file (if tour data and labels are separate)")
+    parser.add_argument("--mlflow-tracking-uri", type=str, default="databricks", help="MLflow tracking URI (default: databricks). Use './mlruns' for local tracking")
+    parser.add_argument("--mlflow-experiment", type=str, default="/Shared/prompt-agent-experiments", help="MLflow experiment path (default: /Shared/prompt-agent-experiments). For Databricks, must be absolute path like '/Users/<username>/experiment' or '/Shared/experiment'")
+    parser.add_argument("--run-name", type=str, required=True, help="MLflow run name (required)")
+    parser.add_argument("--limit", type=int, default=None, help="Limit number of tours/samples to use (for testing)")
     
     args = parser.parse_args()
     
@@ -53,7 +57,11 @@ def main():
         min_improvement_threshold=args.min_improvement,
         target_f1=args.target_f1,
         use_tour_format=args.use_tour_format,
-        content_template=args.content_template
+        content_template=args.content_template,
+        mlflow_tracking_uri=args.mlflow_tracking_uri,
+        mlflow_experiment_name=args.mlflow_experiment,
+        run_name=args.run_name,
+        limit=args.limit
     )
     
     # Save results if output path provided

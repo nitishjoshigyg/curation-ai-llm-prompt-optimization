@@ -3,8 +3,9 @@ Prompt improvement module.
 Uses LLMs to analyze errors and improve prompts.
 """
 
-from typing import List
+from typing import List, Tuple, Any
 from langchain_openai import ChatOpenAI
+from langchain_community.callbacks import get_openai_callback
 
 from models import EvaluationMetrics, PredictionResult
 
@@ -24,7 +25,7 @@ class PromptImprover:
         false_negatives: List[PredictionResult],
         correct_examples: List[PredictionResult],
         iteration: int
-    ) -> str:
+    ) -> Tuple[str, Any]:
         """
         Analyze errors and generate an improved prompt.
         
@@ -37,14 +38,16 @@ class PromptImprover:
             iteration: Current iteration number
             
         Returns:
-            Improved prompt string
+            Tuple of (improved_prompt, callback_handler)
         """
-        # Prepare examples for analysis
-        fp_examples = self._format_examples(false_positives[:10])  # Limit to 10 examples
-        fn_examples = self._format_examples(false_negatives[:10])
-        correct_examples_sample = self._format_examples(correct_examples[:5])
-        
-        improvement_prompt = f"""You are an expert at improving prompts for binary classification tasks.
+        # Track token usage and costs
+        with get_openai_callback() as cb:
+            # Prepare examples for analysis
+            fp_examples = self._format_examples(false_positives[:10])  # Limit to 10 examples
+            fn_examples = self._format_examples(false_negatives[:10])
+            correct_examples_sample = self._format_examples(correct_examples[:5])
+            
+            improvement_prompt = f"""You are an expert at improving prompts for binary classification tasks.
 
 Current Prompt:
 {current_prompt}
@@ -80,28 +83,28 @@ Provide an improved version of the prompt that addresses these issues. The promp
 
 Improved Prompt:"""
 
-        try:
-            response = self.llm.invoke(improvement_prompt)
-            improved_prompt = response.content.strip()
-            
-            # Extract prompt if wrapped in markdown code blocks
-            if "```" in improved_prompt:
-                lines = improved_prompt.split("\n")
-                start_idx = None
-                end_idx = None
-                for i, line in enumerate(lines):
-                    if "```" in line and start_idx is None:
-                        start_idx = i + 1
-                    elif "```" in line and start_idx is not None:
-                        end_idx = i
-                        break
-                if start_idx is not None and end_idx is not None:
-                    improved_prompt = "\n".join(lines[start_idx:end_idx]).strip()
-            
-            return improved_prompt
-        except Exception as e:
-            print(f"Error improving prompt: {e}")
-            return current_prompt
+            try:
+                response = self.llm.invoke(improvement_prompt)
+                improved_prompt = response.content.strip()
+                
+                # Extract prompt if wrapped in markdown code blocks
+                if "```" in improved_prompt:
+                    lines = improved_prompt.split("\n")
+                    start_idx = None
+                    end_idx = None
+                    for i, line in enumerate(lines):
+                        if "```" in line and start_idx is None:
+                            start_idx = i + 1
+                        elif "```" in line and start_idx is not None:
+                            end_idx = i
+                            break
+                    if start_idx is not None and end_idx is not None:
+                        improved_prompt = "\n".join(lines[start_idx:end_idx]).strip()
+                
+                return improved_prompt, cb
+            except Exception as e:
+                print(f"Error improving prompt: {e}")
+                return current_prompt, cb
     
     def _format_examples(self, examples: List[PredictionResult]) -> str:
         """Format examples for the improvement prompt."""

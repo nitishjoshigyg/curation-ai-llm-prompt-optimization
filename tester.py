@@ -4,9 +4,10 @@ Tests prompts against labeled data and calculates metrics.
 Supports both simple text inputs and Tour objects (following curation-ai pattern).
 """
 
-from typing import List, Dict, Tuple, Union, Optional
+from typing import List, Dict, Tuple, Union, Optional, Any
 from langchain.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
+from langchain_community.callbacks import get_openai_callback
 
 from models import EvaluationMetrics, PredictionResult
 
@@ -110,7 +111,7 @@ class PromptTester:
         test_data: List[Dict[str, Union[str, Dict]]],
         use_tour_format: bool = False,
         content_template: Optional[str] = None
-    ) -> Tuple[List[PredictionResult], EvaluationMetrics]:
+    ) -> Tuple[List[PredictionResult], EvaluationMetrics, Any]:
         """
         Test a prompt against labeled data.
         
@@ -122,13 +123,15 @@ class PromptTester:
                             Default: Uses standard tour content template
             
         Returns:
-            Tuple of (prediction_results, metrics)
+            Tuple of (prediction_results, metrics, callback_handler)
         """
         prediction_results = []
         
-        # Default content template for tour data (similar to curation-ai)
-        if content_template is None:
-            content_template = """<activity>
+        # Track token usage and costs
+        with get_openai_callback() as cb:
+            # Default content template for tour data (similar to curation-ai)
+            if content_template is None:
+                content_template = """<activity>
     <title>{title}</title>
     <short_description>{short_description}</short_description>
     <full_description>{description}</full_description>
@@ -138,71 +141,71 @@ class PromptTester:
     <know_before_you_go>{additional_information}</know_before_you_go>
     <voucher_information>{voucher_information}</voucher_information>
 </activity>"""
-        
-        # Create ChatPromptTemplate if using tour format
-        if use_tour_format:
-            chat_prompt = ChatPromptTemplate.from_messages(
-                [
-                    ("system", prompt),
-                    ("human", content_template),
-                ],
-                template_format="f-string",
-            )
-        
-        for item in test_data:
-            # Extract input and label
-            tour_data = item.get('tour') or item.get('input')
-            true_label = item['label'].strip().lower()
             
-            if use_tour_format and tour_data:
-                # Format tour data and use ChatPromptTemplate
-                try:
-                    formatted_tour = collate_tour_data(tour_data)
-                    
-                    # Invoke LLM with formatted prompt
-                    messages = chat_prompt.format_messages(**formatted_tour)
-                    response = self.llm.invoke(messages)
-                    predicted_label = self._extract_label(response.content)
-                    
-                    # Store tour_id if available for reference
-                    input_text = str(tour_data.get('tour_id', 'tour_data')) if isinstance(tour_data, dict) else str(tour_data)
-                except Exception as e:
-                    print(f"Error predicting for tour: {e}")
-                    predicted_label = "unknown"
-                    input_text = "error"
-            else:
-                # Simple text input (original behavior)
-                input_text = str(tour_data) if tour_data else item.get('input', '')
-                
-                # Create the full prompt with input
-                full_prompt = f"{prompt}\n\nInput: {input_text}\n\nResponse:"
-                
-                # Get prediction from LLM
-                try:
-                    response = self.llm.invoke(full_prompt)
-                    predicted_label = self._extract_label(response.content)
-                except Exception as e:
-                    print(f"Error predicting for input: {e}")
-                    predicted_label = "unknown"
-            
-            # Determine prediction type
-            is_correct = (predicted_label == true_label)
-            prediction_type = self._get_prediction_type(true_label, predicted_label)
-            
-            prediction_results.append(
-                PredictionResult(
-                    input_text=input_text,
-                    true_label=true_label,
-                    predicted_label=predicted_label,
-                    is_correct=is_correct,
-                    prediction_type=prediction_type
+            # Create ChatPromptTemplate if using tour format
+            if use_tour_format:
+                chat_prompt = ChatPromptTemplate.from_messages(
+                    [
+                        ("system", prompt),
+                        ("human", content_template),
+                    ],
+                    template_format="f-string",
                 )
-            )
+            
+            for item in test_data:
+                # Extract input and label
+                tour_data = item.get('tour') or item.get('input')
+                true_label = item['label'].strip().lower()
+                
+                if use_tour_format and tour_data:
+                    # Format tour data and use ChatPromptTemplate
+                    try:
+                        formatted_tour = collate_tour_data(tour_data)
+                        
+                        # Invoke LLM with formatted prompt
+                        messages = chat_prompt.format_messages(**formatted_tour)
+                        response = self.llm.invoke(messages)
+                        predicted_label = self._extract_label(response.content)
+                        
+                        # Store tour_id if available for reference
+                        input_text = str(tour_data.get('tour_id', 'tour_data')) if isinstance(tour_data, dict) else str(tour_data)
+                    except Exception as e:
+                        print(f"Error predicting for tour: {e}")
+                        predicted_label = "unknown"
+                        input_text = "error"
+                else:
+                    # Simple text input (original behavior)
+                    input_text = str(tour_data) if tour_data else item.get('input', '')
+                    
+                    # Create the full prompt with input
+                    full_prompt = f"{prompt}\n\nInput: {input_text}\n\nResponse:"
+                    
+                    # Get prediction from LLM
+                    try:
+                        response = self.llm.invoke(full_prompt)
+                        predicted_label = self._extract_label(response.content)
+                    except Exception as e:
+                        print(f"Error predicting for input: {e}")
+                        predicted_label = "unknown"
+                
+                # Determine prediction type
+                is_correct = (predicted_label == true_label)
+                prediction_type = self._get_prediction_type(true_label, predicted_label)
+                
+                prediction_results.append(
+                    PredictionResult(
+                        input_text=input_text,
+                        true_label=true_label,
+                        predicted_label=predicted_label,
+                        is_correct=is_correct,
+                        prediction_type=prediction_type
+                    )
+                )
+            
+            # Calculate metrics
+            metrics = self._calculate_metrics(prediction_results)
         
-        # Calculate metrics
-        metrics = self._calculate_metrics(prediction_results)
-        
-        return prediction_results, metrics
+        return prediction_results, metrics, cb
     
     def _extract_label(self, response: str) -> str:
         """Extract binary label from LLM response."""

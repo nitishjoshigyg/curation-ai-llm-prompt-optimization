@@ -45,6 +45,12 @@ htmlcov/
 
 # MLflow
 mlruns/
+*.txt
+!requirements.txt
+!README.md
+predictions*.json
+prompt_iteration_*.txt
+best_prompt.txt
 
 # Spark
 spark-warehouse/
