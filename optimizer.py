@@ -7,6 +7,7 @@ from typing import List, Dict, Optional, Union
 import json
 import os
 import tempfile
+import difflib
 
 import mlflow
 from mlflow.tracking import MlflowClient
@@ -67,6 +68,42 @@ class PromptOptimizer:
         plt.tight_layout()
         plt.savefig(output_file, dpi=150, bbox_inches='tight')
         plt.close()
+    
+    def _create_prompt_diff_html(
+        self,
+        old_prompt: str,
+        new_prompt: str,
+        output_file: str,
+        iteration: int,
+        is_initial: bool = False
+    ):
+        """Create an HTML diff file showing changes between prompts."""
+        old_lines = old_prompt.splitlines(keepends=True) if old_prompt else []
+        new_lines = new_prompt.splitlines(keepends=True) if new_prompt else []
+        
+        # Create HTML diff using difflib
+        if is_initial:
+            diff_html = difflib.HtmlDiff(wrapcolumn=80).make_file(
+                [],
+                new_lines,
+                fromdesc=f'Initial Prompt (Iteration {iteration})',
+                todesc=f'Initial Prompt (Iteration {iteration})',
+                context=True,
+                numlines=3
+            )
+        else:
+            diff_html = difflib.HtmlDiff(wrapcolumn=80).make_file(
+                old_lines,
+                new_lines,
+                fromdesc=f'Iteration {iteration - 1}',
+                todesc=f'Iteration {iteration}',
+                context=True,
+                numlines=3
+            )
+        
+        # Save HTML file
+        with open(output_file, 'w', encoding='utf-8') as f:
+            f.write(diff_html)
     
     def optimize(
         self,
@@ -208,6 +245,7 @@ class PromptOptimizer:
         best_prompt = initial_prompt
         best_metrics = None
         initial_metrics = None  # Store initial iteration metrics
+        initial_prompt_for_diff = initial_prompt  # Store initial prompt for diff comparison
         
         print("\n" + "="*80)
         print("Starting Prompt Optimization")
@@ -337,6 +375,16 @@ class PromptOptimizer:
                 with open(prompt_file, 'w') as f:
                     f.write(current_prompt)
                 mlflow.log_artifact(prompt_file, artifact_path="prompts")
+                
+                # Create and save diff file comparing with initial iteration
+                diff_file = f"prompt_diff_iteration_{iteration}.html"
+                if iteration == 1:
+                    # For first iteration, create a diff showing it's the initial prompt
+                    self._create_prompt_diff_html("", current_prompt, diff_file, iteration, is_initial=True)
+                else:
+                    # Compare current iteration with initial iteration
+                    self._create_prompt_diff_html(initial_prompt_for_diff, current_prompt, diff_file, iteration)
+                mlflow.log_artifact(diff_file, artifact_path="prompt_diffs")
                 
                 # Track history
                 self.history.append({
@@ -499,6 +547,7 @@ class PromptOptimizer:
                     os.remove(f"prompt_iteration_{i}.txt")
                     os.remove(f"confusion_matrix_iteration_{i}.json")
                     os.remove(f"confusion_matrix_iteration_{i}.png")
+                    os.remove(f"prompt_diff_iteration_{i}.html")
                 except FileNotFoundError:
                     pass
             
