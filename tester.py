@@ -10,6 +10,7 @@ from langchain_openai import ChatOpenAI
 from langchain_community.callbacks import get_openai_callback
 
 from models import EvaluationMetrics, PredictionResult
+from config import TEST_MODEL, TEST_TEMPERATURE, MAX_CONCURRENCY
 
 
 def collate_tour_data(tour_data: Union[Dict, object]) -> Dict:
@@ -101,7 +102,7 @@ def collate_tour_data(tour_data: Union[Dict, object]) -> Dict:
 class PromptTester:
     """Tests prompts against labeled data and calculates metrics."""
     
-    def __init__(self, model_name: str = "gpt-4o-mini", temperature: float = 0.0):
+    def __init__(self, model_name: str = TEST_MODEL, temperature: float = TEST_TEMPERATURE):
         # Use model parameter (langchain_openai uses 'model' not 'model_name')
         self.llm = ChatOpenAI(model=model_name, temperature=temperature)
     
@@ -111,7 +112,7 @@ class PromptTester:
         test_data: List[Dict[str, Union[str, Dict]]],
         use_tour_format: bool = False,
         content_template: Optional[str] = None,
-        max_concurrency: int = 32
+        max_concurrency: int = MAX_CONCURRENCY
     ) -> Tuple[List[PredictionResult], EvaluationMetrics, Any]:
         """
         Test a prompt against labeled data.

@@ -18,8 +18,6 @@ def main():
     parser.add_argument("--max-iterations", type=int, default=10, help="Maximum number of iterations")
     parser.add_argument("--target-f1", type=float, default=None, help="Target F1 score (stops if reached)")
     parser.add_argument("--min-improvement", type=float, default=0.01, help="Minimum F1 improvement to continue")
-    parser.add_argument("--test-model", type=str, default="gpt-4o-mini", help="Model for testing prompts")
-    parser.add_argument("--improve-model", type=str, default="gpt-4o", help="Model for improving prompts")
     parser.add_argument("--output", type=str, default=None, help="Output file for results (JSON)")
     parser.add_argument("--use-tour-format", action="store_true", help="Use Tour object format (expects tour data in JSON)")
     parser.add_argument("--content-template", type=str, default=None, help="Custom template for formatting tour content")
@@ -43,11 +41,8 @@ def main():
     else:
         initial_prompt = args.prompt
     
-    # Create optimizer
-    optimizer = PromptOptimizer(
-        test_model=args.test_model,
-        improve_model=args.improve_model
-    )
+    # Create optimizer (uses models from config.py)
+    optimizer = PromptOptimizer()
     
     # Run optimization
     results = optimizer.optimize(

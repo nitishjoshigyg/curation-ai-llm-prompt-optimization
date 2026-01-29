@@ -21,6 +21,7 @@ from models import EvaluationMetrics, PredictionResult
 from tester import PromptTester
 from improver import PromptImprover
 from data_loader import load_labeled_data, load_tour_data_with_labels
+from config import TEST_MODEL, IMPROVE_MODEL, TEST_TEMPERATURE, IMPROVE_TEMPERATURE, MAX_CONCURRENCY
 
 
 class PromptOptimizer:
@@ -28,10 +29,10 @@ class PromptOptimizer:
     
     def __init__(
         self,
-        test_model: str = "gpt-4o-mini",
-        improve_model: str = "gpt-4o",
-        test_temperature: float = 0.0,
-        improve_temperature: float = 0.7
+        test_model: str = TEST_MODEL,
+        improve_model: str = IMPROVE_MODEL,
+        test_temperature: float = TEST_TEMPERATURE,
+        improve_temperature: float = IMPROVE_TEMPERATURE
     ):
         self.tester = PromptTester(model_name=test_model, temperature=test_temperature)
         self.improver = PromptImprover(model_name=improve_model, temperature=improve_temperature)
@@ -290,7 +291,7 @@ class PromptOptimizer:
                     test_data,
                     use_tour_format=use_tour_format,
                     content_template=content_template,
-                    max_concurrency=32
+                    max_concurrency=MAX_CONCURRENCY
                 )
                 
                 # Accumulate token usage and costs from testing

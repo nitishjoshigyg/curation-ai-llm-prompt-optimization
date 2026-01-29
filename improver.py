@@ -8,12 +8,13 @@ from langchain_openai import ChatOpenAI
 from langchain_community.callbacks import get_openai_callback
 
 from models import EvaluationMetrics, PredictionResult
+from config import IMPROVE_MODEL, IMPROVE_TEMPERATURE
 
 
 class PromptImprover:
     """Uses LLM to analyze errors and improve prompts."""
     
-    def __init__(self, model_name: str = "gpt-4o", temperature: float = 0.7):
+    def __init__(self, model_name: str = IMPROVE_MODEL, temperature: float = IMPROVE_TEMPERATURE):
         # Use model parameter (langchain_openai uses 'model' not 'model_name')
         self.llm = ChatOpenAI(model=model_name, temperature=temperature)
     
