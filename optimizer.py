@@ -457,23 +457,6 @@ class PromptOptimizer:
                     best_prompt = current_prompt
                     best_metrics = metrics
                 
-                # Check stopping conditions
-                if target_f1 and metrics.f1_score >= target_f1:
-                    print(f"\n✓ Target F1 score ({target_f1}) reached!")
-                    break
-                
-                if iteration == max_iterations:
-                    print(f"\nMaximum iterations ({max_iterations}) reached.")
-                    break
-                
-                # Check if improvement is significant
-                if iteration > 1:
-                    prev_f1 = self.history[-2]['f1_score']
-                    improvement = metrics.f1_score - prev_f1
-                    if improvement < min_improvement_threshold:
-                        print(f"\nImprovement ({improvement:.4f}) below threshold ({min_improvement_threshold}).")
-                        break
-                
                 # Analyze errors and improve prompt using TRAIN data (skip on last iteration)
                 if iteration < max_iterations:
                     print(f"\nAnalyzing errors from training data and improving prompt...")
@@ -501,8 +484,11 @@ class PromptOptimizer:
                     
                     current_prompt = improved_prompt
                     print(f"Prompt updated. Proceeding to next iteration...")
-                
-                # Don't log per-iteration token metrics as columns - only log final totals at the end
+            
+            # Loop completed - reached max_iterations
+            print(f"\nCompleted {max_iterations} iterations.")
+            
+            # Don't log per-iteration token metrics as columns - only log final totals at the end
             
             # Create final predictions.json with all iterations
             all_predictions = []
