@@ -37,17 +37,26 @@ def load_labeled_data(csv_path: str) -> List[Dict[str, str]]:
         # Normalize the data
         result = []
         for item in data:
+            # Preserve split_type if it exists
+            split_type = item.get('split_type')
+            
             # Check if it's already wrapped (has 'tour' or 'input' key)
             if 'tour' in item:
-                result.append({
+                result_item = {
                     'tour': item['tour'],
                     'label': str(item.get('label', '')).strip().lower()
-                })
+                }
+                if split_type:
+                    result_item['split_type'] = str(split_type).strip().lower()
+                result.append(result_item)
             elif 'input' in item:
-                result.append({
+                result_item = {
                     'input': str(item['input']),
                     'label': str(item.get('label', '')).strip().lower()
-                })
+                }
+                if split_type:
+                    result_item['split_type'] = str(split_type).strip().lower()
+                result.append(result_item)
             # Check if it's raw tour data (from tour_data_loader.py)
             # Tour objects have tour_id and other tour fields
             elif 'tour_id' in item:
@@ -77,10 +86,15 @@ def load_labeled_data(csv_path: str) -> List[Dict[str, str]]:
                 else:
                     label_value = 'unknown'
                 
-                result.append({
+                result_item = {
                     'tour': item,  # The entire item is the tour
                     'label': label_value
-                })
+                }
+                # Preserve split_type if it exists in the item (for raw tour data)
+                split_type_raw = item.get('split_type')
+                if split_type_raw:
+                    result_item['split_type'] = str(split_type_raw).strip().lower()
+                result.append(result_item)
             else:
                 raise ValueError(
                     f"JSON items must contain either 'input', 'tour', or 'tour_id' field. "
@@ -117,6 +131,10 @@ def load_labeled_data(csv_path: str) -> List[Dict[str, str]]:
                 item['tour'] = tour_val
             else:
                 item['input'] = str(row['input'])
+            
+            # Preserve split_type if it exists in CSV
+            if 'split_type' in df.columns:
+                item['split_type'] = str(row['split_type']).strip().lower()
             
             data.append(item)
         

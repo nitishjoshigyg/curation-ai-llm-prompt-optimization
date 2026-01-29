@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import difflib
+import random
 
 import mlflow
 from mlflow.tracking import MlflowClient
@@ -137,28 +138,58 @@ class PromptOptimizer:
         """
         # Load labeled data
         print(f"Loading labeled data from {labeled_data_path}...")
-        test_data = load_labeled_data(labeled_data_path)
-        original_count = len(test_data)
+        all_data = load_labeled_data(labeled_data_path)
+        original_count = len(all_data)
+        
+        # Create deterministic train/val split (80/20)
+        # Use fixed seed for reproducibility across runs and iterations
+        print("Creating deterministic 80/20 train/val split...")
+        random.seed(42)
+        # Shuffle with fixed seed for deterministic split
+        shuffled_data = all_data.copy()
+        random.shuffle(shuffled_data)
+        
+        # 80/20 split
+        split_idx = int(len(shuffled_data) * 0.8)
+        train_data = shuffled_data[:split_idx]
+        val_data = shuffled_data[split_idx:]
+        
+        # Add split_type to items for consistency
+        for item in train_data:
+            item['split_type'] = 'train'
+        for item in val_data:
+            item['split_type'] = 'val'
+        
+        print(f"Split data: {len(train_data)} train, {len(val_data)} validation (from {original_count} total)")
+        
+        if len(train_data) == 0:
+            raise ValueError("No training data found after split.")
+        if len(val_data) == 0:
+            raise ValueError("No validation data found after split.")
         
         # Auto-detect tour format if not explicitly set
-        if not use_tour_format and len(test_data) > 0:
+        if not use_tour_format and len(train_data) > 0:
             # Check if first item has 'tour' key
-            first_item = test_data[0]
+            first_item = train_data[0]
             if 'tour' in first_item:
                 use_tour_format = True
                 print("Detected Tour format in data")
         
-        # Limit number of samples if specified
+        # Limit number of samples if specified (applies to both train and val)
         if limit is not None and limit > 0:
-            test_data = test_data[:limit]
-            print(f"Limited to {len(test_data)} samples (from {original_count} total)")
+            train_data = train_data[:limit]
+            val_data = val_data[:limit]
+            print(f"Limited to {len(train_data)} train and {len(val_data)} val samples")
         
         # Check if labels are missing and warn
-        missing_labels = sum(1 for item in test_data if not item.get('label') or item.get('label') == 'unknown')
-        if missing_labels > 0:
-            print(f"Warning: {missing_labels} items are missing labels")
+        missing_labels_train = sum(1 for item in train_data if not item.get('label') or item.get('label') == 'unknown')
+        missing_labels_val = sum(1 for item in val_data if not item.get('label') or item.get('label') == 'unknown')
+        if missing_labels_train > 0:
+            print(f"Warning: {missing_labels_train} training items are missing labels")
+        if missing_labels_val > 0:
+            print(f"Warning: {missing_labels_val} validation items are missing labels")
         
-        print(f"Using {len(test_data)} samples for optimization")
+        print(f"Using {len(train_data)} training samples and {len(val_data)} validation samples")
         
         # Setup MLflow
         mlflow.set_tracking_uri(mlflow_tracking_uri)
@@ -276,30 +307,51 @@ class PromptOptimizer:
                 "test_model": str(test_model_name),
                 "improve_model": str(improve_model_name),
                 "data_path": labeled_data_path,
-                "num_tours": len(test_data),
+                "num_train_samples": len(train_data),
+                "num_val_samples": len(val_data),
+                "train_sample_percentage": 10,
                 "limit": str(limit) if limit else "None",
-                "original_num_samples": str(original_count) if limit else str(len(test_data))
+                "original_num_samples": str(original_count)
             })
             
             for iteration in range(1, max_iterations + 1):
                 print(f"\n--- Iteration {iteration} ---")
-                print(f"Testing current prompt...")
                 
-                # Test current prompt (track tokens/costs) - with parallel batch processing
-                results, metrics, test_cb = self.tester.test_prompt(
+                # Sample 10% of train data randomly for testing (used for improvement)
+                sample_size = max(1, int(len(train_data) * 0.1))
+                train_sample = random.sample(train_data, min(sample_size, len(train_data)))
+                print(f"Sampled {len(train_sample)} training samples ({100*len(train_sample)/len(train_data):.1f}%) for testing")
+                
+                # Test on validation data for metrics computation
+                print(f"Testing current prompt on validation data ({len(val_data)} samples)...")
+                val_results, val_metrics, val_test_cb = self.tester.test_prompt(
                     current_prompt, 
-                    test_data,
+                    val_data,
                     use_tour_format=use_tour_format,
                     content_template=content_template,
                     max_concurrency=MAX_CONCURRENCY
                 )
                 
-                # Accumulate token usage and costs from testing
-                total_prompt_tokens += test_cb.prompt_tokens
-                total_completion_tokens += test_cb.completion_tokens
-                total_tokens += test_cb.total_tokens
-                total_cost += test_cb.total_cost
-                total_requests += test_cb.successful_requests
+                # Test on sampled train data for improvement (track tokens/costs)
+                print(f"Testing current prompt on sampled training data ({len(train_sample)} samples) for improvement...")
+                train_results, train_metrics, train_test_cb = self.tester.test_prompt(
+                    current_prompt, 
+                    train_sample,
+                    use_tour_format=use_tour_format,
+                    content_template=content_template,
+                    max_concurrency=MAX_CONCURRENCY
+                )
+                
+                # Use validation metrics for reporting and comparison
+                metrics = val_metrics
+                results = val_results
+                
+                # Accumulate token usage and costs from both testing phases
+                total_prompt_tokens += val_test_cb.prompt_tokens + train_test_cb.prompt_tokens
+                total_completion_tokens += val_test_cb.completion_tokens + train_test_cb.completion_tokens
+                total_tokens += val_test_cb.total_tokens + train_test_cb.total_tokens
+                total_cost += val_test_cb.total_cost + train_test_cb.total_cost
+                total_requests += val_test_cb.successful_requests + train_test_cb.successful_requests
                 
                 print(f"\nMetrics:")
                 print(f"  Precision: {metrics.precision:.3f}")
@@ -354,9 +406,9 @@ class PromptOptimizer:
                         "prediction_type": result.prediction_type
                     }
                     
-                    # Add tour_id if available
-                    if use_tour_format and i < len(test_data):
-                        tour_item = test_data[i].get('tour', {})
+                    # Add tour_id if available (use val_data for predictions)
+                    if use_tour_format and i < len(val_data):
+                        tour_item = val_data[i].get('tour', {})
                         if isinstance(tour_item, dict):
                             pred_item["tour_id"] = tour_item.get('tour_id', 'unknown')
                         else:
@@ -422,16 +474,18 @@ class PromptOptimizer:
                         print(f"\nImprovement ({improvement:.4f}) below threshold ({min_improvement_threshold}).")
                         break
                 
-                # Analyze errors and improve prompt (skip on last iteration)
+                # Analyze errors and improve prompt using TRAIN data (skip on last iteration)
                 if iteration < max_iterations:
-                    print(f"\nAnalyzing errors and improving prompt...")
-                    false_positives = [r for r in results if r.prediction_type == 'fp']
-                    false_negatives = [r for r in results if r.prediction_type == 'fn']
-                    correct_examples = [r for r in results if r.is_correct]
+                    print(f"\nAnalyzing errors from training data and improving prompt...")
+                    # Use train_results for improvement (not val_results)
+                    false_positives = [r for r in train_results if r.prediction_type == 'fp']
+                    false_negatives = [r for r in train_results if r.prediction_type == 'fn']
+                    correct_examples = [r for r in train_results if r.is_correct]
                     
+                    # Use train_metrics for improvement context (but val_metrics for comparison)
                     improved_prompt, improve_cb = self.improver.analyze_and_improve(
                         current_prompt=current_prompt,
-                        metrics=metrics,
+                        metrics=train_metrics,  # Use train metrics for improvement context
                         false_positives=false_positives,
                         false_negatives=false_negatives,
                         correct_examples=correct_examples,
@@ -466,9 +520,9 @@ class PromptOptimizer:
                         "prediction_type": result.prediction_type
                     }
                     
-                    # Add tour_id if available
-                    if use_tour_format and i < len(test_data):
-                        tour_item = test_data[i].get('tour', {})
+                    # Add tour_id if available (use val_data for final predictions)
+                    if use_tour_format and i < len(val_data):
+                        tour_item = val_data[i].get('tour', {})
                         if isinstance(tour_item, dict):
                             pred_item["tour_id"] = tour_item.get('tour_id', 'unknown')
                     
@@ -519,8 +573,8 @@ class PromptOptimizer:
                 "total_tokens": total_tokens,
                 "total_cost": total_cost,
                 "total_requests": total_requests,
-                "cost_per_tour": total_cost / len(test_data) if len(test_data) > 0 else 0.0,
-                "tokens_per_tour": total_tokens / len(test_data) if len(test_data) > 0 else 0.0,
+                "cost_per_tour": total_cost / (len(val_data) + len(train_data)) if (len(val_data) + len(train_data)) > 0 else 0.0,
+                "tokens_per_tour": total_tokens / (len(val_data) + len(train_data)) if (len(val_data) + len(train_data)) > 0 else 0.0,
             })
             
             # Save best prompt
