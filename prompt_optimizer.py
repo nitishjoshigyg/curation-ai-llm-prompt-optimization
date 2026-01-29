@@ -7,12 +7,13 @@ import json
 import argparse
 
 from optimizer import PromptOptimizer
+from data_loader import load_labeled_data, load_tour_data_with_labels
 
 
 def main():
     """Main entry point for the prompt optimizer."""
     parser = argparse.ArgumentParser(description="Agentic Prompt Optimizer for Binary Classification")
-    parser.add_argument("--data", type=str, required=True, help="Path to CSV file with 'input' and 'label' columns")
+    parser.add_argument("--data", type=str, required=True, help="Path to CSV/JSON file with 'input'/'tour' and 'label' columns")
     parser.add_argument("--prompt", type=str, required=True, help="Initial prompt as string or path to prompt file")
     parser.add_argument("--max-iterations", type=int, default=10, help="Maximum number of iterations")
     parser.add_argument("--target-f1", type=float, default=None, help="Target F1 score (stops if reached)")
@@ -20,6 +21,9 @@ def main():
     parser.add_argument("--test-model", type=str, default="gpt-4o-mini", help="Model for testing prompts")
     parser.add_argument("--improve-model", type=str, default="gpt-4o", help="Model for improving prompts")
     parser.add_argument("--output", type=str, default=None, help="Output file for results (JSON)")
+    parser.add_argument("--use-tour-format", action="store_true", help="Use Tour object format (expects tour data in JSON)")
+    parser.add_argument("--content-template", type=str, default=None, help="Custom template for formatting tour content")
+    parser.add_argument("--labels", type=str, default=None, help="Path to labels file (if tour data and labels are separate)")
     
     args = parser.parse_args()
     
@@ -47,7 +51,9 @@ def main():
         labeled_data_path=args.data,
         max_iterations=args.max_iterations,
         min_improvement_threshold=args.min_improvement,
-        target_f1=args.target_f1
+        target_f1=args.target_f1,
+        use_tour_format=args.use_tour_format,
+        content_template=args.content_template
     )
     
     # Save results if output path provided

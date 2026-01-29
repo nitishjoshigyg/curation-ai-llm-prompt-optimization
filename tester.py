@@ -1,12 +1,100 @@
 """
 Prompt testing and evaluation module.
 Tests prompts against labeled data and calculates metrics.
+Supports both simple text inputs and Tour objects (following curation-ai pattern).
 """
 
-from typing import List, Dict, Tuple
+from typing import List, Dict, Tuple, Union, Optional
+from langchain.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
 from models import EvaluationMetrics, PredictionResult
+
+
+def collate_tour_data(tour_data: Union[Dict, object]) -> Dict:
+    """
+    Collate tour data for prompt formatting.
+    Extracts English text (language_id == 29) from Tour object and formats it.
+    Similar to collate_data in curation-ai.
+    
+    Args:
+        tour_data: Tour object (dict or Pydantic model) or dict with tour data
+        
+    Returns:
+        Dictionary with formatted tour text fields
+    """
+    # Handle dict input (from JSON)
+    if isinstance(tour_data, dict):
+        # Extract English text (language_id == 29)
+        texts = tour_data.get('texts', [])
+        english_texts = [t for t in texts if t.get('language_id') == 29]
+        
+        if not english_texts:
+            # Fallback to first text if no English found
+            english_texts = texts[:1] if texts else [{}]
+        
+        tour_text = english_texts[0] if english_texts else {}
+        
+        # Format highlights as string if it's a list
+        highlights = tour_text.get('highlights', [])
+        if isinstance(highlights, list):
+            highlights = "\n".join(highlights) if highlights else ""
+        
+        # Return formatted dict with defaults for missing values
+        return {
+            "title": tour_text.get('title', ''),
+            "short_description": tour_text.get('short_description', ''),
+            "description": tour_text.get('description', ''),
+            "highlights": highlights,
+            "inclusions": tour_text.get('inclusions', ''),
+            "exclusions": tour_text.get('exclusions', ''),
+            "additional_information": tour_text.get('additional_information', ''),
+            "voucher_information": tour_text.get('voucher_information', ''),
+            "slug": tour_text.get('slug', ''),
+        }
+    else:
+        # Handle Pydantic Tour object (if Tour model is imported)
+        # This would be used if you import Tour from your models
+        try:
+            texts = tour_data.texts if hasattr(tour_data, 'texts') else []
+            english_texts = [t for t in texts if hasattr(t, 'language_id') and t.language_id == 29]
+            
+            if not english_texts:
+                english_texts = texts[:1] if texts else []
+            
+            tour_text = english_texts[0] if english_texts else None
+            
+            if tour_text:
+                highlights = tour_text.highlights if hasattr(tour_text, 'highlights') else []
+                if isinstance(highlights, list):
+                    highlights = "\n".join(highlights) if highlights else ""
+                
+                return {
+                    "title": getattr(tour_text, 'title', '') or '',
+                    "short_description": getattr(tour_text, 'short_description', '') or '',
+                    "description": getattr(tour_text, 'description', '') or '',
+                    "highlights": highlights,
+                    "inclusions": getattr(tour_text, 'inclusions', '') or '',
+                    "exclusions": getattr(tour_text, 'exclusions', '') or '',
+                    "additional_information": getattr(tour_text, 'additional_information', '') or '',
+                    "voucher_information": getattr(tour_text, 'voucher_information', '') or '',
+                    "slug": getattr(tour_text, 'slug', '') or '',
+                }
+        except Exception:
+            pass
+    
+    # Fallback: return empty dict
+    return {
+        "title": "",
+        "short_description": "",
+        "description": "",
+        "highlights": "",
+        "inclusions": "",
+        "exclusions": "",
+        "additional_information": "",
+        "voucher_information": "",
+        "slug": "",
+    }
 
 
 class PromptTester:
@@ -16,33 +104,86 @@ class PromptTester:
         # Use model parameter (langchain_openai uses 'model' not 'model_name')
         self.llm = ChatOpenAI(model=model_name, temperature=temperature)
     
-    def test_prompt(self, prompt: str, test_data: List[Dict[str, str]]) -> Tuple[List[PredictionResult], EvaluationMetrics]:
+    def test_prompt(
+        self, 
+        prompt: str, 
+        test_data: List[Dict[str, Union[str, Dict]]],
+        use_tour_format: bool = False,
+        content_template: Optional[str] = None
+    ) -> Tuple[List[PredictionResult], EvaluationMetrics]:
         """
         Test a prompt against labeled data.
         
         Args:
-            prompt: The prompt to test
-            test_data: List of dicts with 'input' and 'label' keys
+            prompt: The prompt template to test (system message)
+            test_data: List of dicts with 'input'/'tour' and 'label' keys
+            use_tour_format: If True, expects Tour objects and uses ChatPromptTemplate
+            content_template: Template for formatting tour content (f-string format)
+                            Default: Uses standard tour content template
             
         Returns:
             Tuple of (prediction_results, metrics)
         """
         prediction_results = []
         
+        # Default content template for tour data (similar to curation-ai)
+        if content_template is None:
+            content_template = """<activity>
+    <title>{title}</title>
+    <short_description>{short_description}</short_description>
+    <full_description>{description}</full_description>
+    <highlights>{highlights}</highlights>
+    <inclusions>{inclusions}</inclusions>
+    <exclusions>{exclusions}</exclusions>
+    <know_before_you_go>{additional_information}</know_before_you_go>
+    <voucher_information>{voucher_information}</voucher_information>
+</activity>"""
+        
+        # Create ChatPromptTemplate if using tour format
+        if use_tour_format:
+            chat_prompt = ChatPromptTemplate.from_messages(
+                [
+                    ("system", prompt),
+                    ("human", content_template),
+                ],
+                template_format="f-string",
+            )
+        
         for item in test_data:
-            input_text = item['input']
+            # Extract input and label
+            tour_data = item.get('tour') or item.get('input')
             true_label = item['label'].strip().lower()
             
-            # Create the full prompt with input
-            full_prompt = f"{prompt}\n\nInput: {input_text}\n\nResponse:"
-            
-            # Get prediction from LLM
-            try:
-                response = self.llm.invoke(full_prompt)
-                predicted_label = self._extract_label(response.content)
-            except Exception as e:
-                print(f"Error predicting for input: {e}")
-                predicted_label = "unknown"
+            if use_tour_format and tour_data:
+                # Format tour data and use ChatPromptTemplate
+                try:
+                    formatted_tour = collate_tour_data(tour_data)
+                    
+                    # Invoke LLM with formatted prompt
+                    messages = chat_prompt.format_messages(**formatted_tour)
+                    response = self.llm.invoke(messages)
+                    predicted_label = self._extract_label(response.content)
+                    
+                    # Store tour_id if available for reference
+                    input_text = str(tour_data.get('tour_id', 'tour_data')) if isinstance(tour_data, dict) else str(tour_data)
+                except Exception as e:
+                    print(f"Error predicting for tour: {e}")
+                    predicted_label = "unknown"
+                    input_text = "error"
+            else:
+                # Simple text input (original behavior)
+                input_text = str(tour_data) if tour_data else item.get('input', '')
+                
+                # Create the full prompt with input
+                full_prompt = f"{prompt}\n\nInput: {input_text}\n\nResponse:"
+                
+                # Get prediction from LLM
+                try:
+                    response = self.llm.invoke(full_prompt)
+                    predicted_label = self._extract_label(response.content)
+                except Exception as e:
+                    print(f"Error predicting for input: {e}")
+                    predicted_label = "unknown"
             
             # Determine prediction type
             is_correct = (predicted_label == true_label)

@@ -1,41 +1,172 @@
 """
-Data loading utilities for labeled CSV data.
+Data loading utilities for labeled CSV data and Tour data.
 """
 
-from typing import List, Dict
+from typing import List, Dict, Optional
+import json
 import pandas as pd
 
 
 def load_labeled_data(csv_path: str) -> List[Dict[str, str]]:
     """
-    Load labeled data from CSV file.
+    Load labeled data from CSV or JSON file.
     
     Args:
-        csv_path: Path to CSV file with 'input' and 'label' columns
+        csv_path: Path to CSV/JSON file with 'input'/'tour' and 'label' columns
         
     Returns:
-        List of dicts with 'input' and 'label' keys
+        List of dicts with 'input'/'tour' and 'label' keys
         
     Raises:
         ValueError: If required columns are missing
     """
-    df = pd.read_csv(csv_path)
+    if csv_path.endswith('.json'):
+        # Load from JSON
+        with open(csv_path, 'r') as f:
+            data = json.load(f)
+        
+        if not isinstance(data, list):
+            raise ValueError("JSON file must contain a list of objects")
+        
+        if len(data) == 0:
+            return []
+        
+        # Check first item to determine format
+        first_item = data[0]
+        
+        # Normalize the data
+        result = []
+        for item in data:
+            # Check if it's already wrapped (has 'tour' or 'input' key)
+            if 'tour' in item:
+                result.append({
+                    'tour': item['tour'],
+                    'label': str(item.get('label', '')).strip().lower()
+                })
+            elif 'input' in item:
+                result.append({
+                    'input': str(item['input']),
+                    'label': str(item.get('label', '')).strip().lower()
+                })
+            # Check if it's raw tour data (from tour_data_loader.py)
+            # Tour objects have tour_id and other tour fields
+            elif 'tour_id' in item:
+                # This is raw tour data - wrap it in 'tour' key
+                # Use 'reject' column as label if available
+                label_value = None
+                if 'reject' in item:
+                    # Convert reject boolean to 'yes'/'no'
+                    reject_val = item['reject']
+                    if isinstance(reject_val, bool):
+                        label_value = 'yes' if reject_val else 'no'
+                    elif isinstance(reject_val, str):
+                        label_value = reject_val.strip().lower()
+                    else:
+                        # Handle other types (int, etc.) - treat truthy as 'yes'
+                        label_value = 'yes' if reject_val else 'no'
+                elif 'label' in item:
+                    label_value = str(item.get('label', '')).strip().lower()
+                else:
+                    label_value = 'unknown'
+                
+                result.append({
+                    'tour': item,  # The entire item is the tour
+                    'label': label_value
+                })
+            else:
+                raise ValueError(
+                    f"JSON items must contain either 'input', 'tour', or 'tour_id' field. "
+                    f"Found keys: {list(item.keys())[:10]}"
+                )
+        
+        return result
+    else:
+        # Load from CSV
+        df = pd.read_csv(csv_path)
+        
+        # Normalize column names (case-insensitive)
+        df.columns = df.columns.str.lower().str.strip()
+        
+        # Check for required columns
+        if 'input' not in df.columns and 'tour' not in df.columns:
+            raise ValueError("CSV must contain either an 'input' or 'tour' column")
+        if 'label' not in df.columns:
+            raise ValueError("CSV must contain a 'label' column")
+        
+        # Convert to list of dicts
+        data = []
+        for _, row in df.iterrows():
+            item = {'label': str(row['label'])}
+            
+            if 'tour' in df.columns:
+                # Handle tour column - could be JSON string
+                tour_val = row['tour']
+                if isinstance(tour_val, str):
+                    try:
+                        tour_val = json.loads(tour_val)
+                    except json.JSONDecodeError:
+                        pass  # Keep as string
+                item['tour'] = tour_val
+            else:
+                item['input'] = str(row['input'])
+            
+            data.append(item)
+        
+        return data
+
+
+def load_tour_data_with_labels(
+    tour_data_path: str,
+    labels_path: Optional[str] = None,
+    tour_id_col: str = "tour_id",
+    label_col: str = "label"
+) -> List[Dict]:
+    """
+    Load tour data from JSON (from tour_data_loader) and combine with labels.
     
-    # Normalize column names (case-insensitive)
-    df.columns = df.columns.str.lower().str.strip()
+    Args:
+        tour_data_path: Path to JSON file with tour data (from tour_data_loader)
+        labels_path: Optional path to CSV/JSON with labels. If None, assumes labels are in tour data.
+        tour_id_col: Column name for tour ID in labels file
+        label_col: Column name for label in labels file
+        
+    Returns:
+        List of dicts with 'tour' and 'label' keys
+    """
+    # Load tour data
+    with open(tour_data_path, 'r') as f:
+        tour_data = json.load(f)
     
-    # Check for required columns
-    if 'input' not in df.columns:
-        raise ValueError("CSV must contain an 'input' column")
-    if 'label' not in df.columns:
-        raise ValueError("CSV must contain a 'label' column")
+    # Load labels if provided
+    labels_dict = {}
+    if labels_path:
+        if labels_path.endswith('.json'):
+            with open(labels_path, 'r') as f:
+                labels_data = json.load(f)
+                if isinstance(labels_data, list):
+                    labels_dict = {item[tour_id_col]: item[label_col] for item in labels_data}
+                else:
+                    labels_dict = labels_data
+        else:
+            # CSV file
+            df = pd.read_csv(labels_path)
+            df.columns = df.columns.str.lower().str.strip()
+            labels_dict = dict(zip(df[tour_id_col], df[label_col]))
     
-    # Convert to list of dicts
-    data = []
-    for _, row in df.iterrows():
-        data.append({
-            'input': str(row['input']),
-            'label': str(row['label'])
+    # Combine tour data with labels
+    result = []
+    for tour in tour_data:
+        tour_id = tour.get('tour_id')
+        
+        # Get label from labels file or tour data
+        if labels_dict:
+            label = labels_dict.get(tour_id, tour.get(label_col, 'unknown'))
+        else:
+            label = tour.get(label_col, 'unknown')
+        
+        result.append({
+            'tour': tour,
+            'label': str(label).strip().lower()
         })
     
-    return data
+    return result
