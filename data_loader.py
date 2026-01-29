@@ -55,15 +55,23 @@ def load_labeled_data(csv_path: str) -> List[Dict[str, str]]:
                 # Use 'reject' column as label if available
                 label_value = None
                 if 'reject' in item:
-                    # Convert reject boolean to 'yes'/'no'
+                    # Convert reject boolean to ViolationBool enum values
+                    # reject=True means IS_VIOLATION, reject=False means NO_VIOLATION
                     reject_val = item['reject']
                     if isinstance(reject_val, bool):
-                        label_value = 'yes' if reject_val else 'no'
+                        label_value = 'is_violation' if reject_val else 'no_violation'
                     elif isinstance(reject_val, str):
-                        label_value = reject_val.strip().lower()
+                        reject_str = reject_val.strip().lower()
+                        # Normalize string values
+                        if reject_str in ['true', 'yes', '1', 'is_violation', 'violation']:
+                            label_value = 'is_violation'
+                        elif reject_str in ['false', 'no', '0', 'no_violation', 'no violation']:
+                            label_value = 'no_violation'
+                        else:
+                            label_value = reject_str
                     else:
-                        # Handle other types (int, etc.) - treat truthy as 'yes'
-                        label_value = 'yes' if reject_val else 'no'
+                        # Handle other types (int, etc.) - treat truthy as is_violation
+                        label_value = 'is_violation' if reject_val else 'no_violation'
                 elif 'label' in item:
                     label_value = str(item.get('label', '')).strip().lower()
                 else:

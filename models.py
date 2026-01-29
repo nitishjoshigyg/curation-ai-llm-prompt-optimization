@@ -3,6 +3,9 @@ Data models for prompt optimization.
 """
 
 from dataclasses import dataclass
+from typing import Optional
+import enum
+import pydantic
 
 
 @dataclass
@@ -26,3 +29,20 @@ class PredictionResult:
     predicted_label: str
     is_correct: bool
     prediction_type: str  # 'tp', 'tn', 'fp', 'fn'
+
+
+class ViolationBool(str, enum.Enum):
+    """Enum for violation classification."""
+    NO_VIOLATION = "no_violation"
+    IS_VIOLATION = "is_violation"
+
+
+class BinaryClassificationResult(pydantic.BaseModel):
+    """Structured output model for binary classification."""
+    label: ViolationBool = pydantic.Field(
+        description="The classification result. Must be either 'no_violation' or 'is_violation'."
+    )
+    reasoning: Optional[str] = pydantic.Field(
+        default=None,
+        description="Brief explanation of why this classification was chosen (optional)"
+    )

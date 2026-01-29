@@ -62,10 +62,10 @@ Current Performance Metrics:
 - False Positives: {metrics.false_positives}
 - False Negatives: {metrics.false_negatives}
 
-False Positives (predicted 'yes' but should be 'no'):
+False Positives (predicted 'is_violation' but should be 'no_violation'):
 {fp_examples}
 
-False Negatives (predicted 'no' but should be 'yes'):
+False Negatives (predicted 'no_violation' but should be 'is_violation'):
 {fn_examples}
 
 Correct Examples (for reference):
@@ -73,11 +73,11 @@ Correct Examples (for reference):
 
 Analyze the errors and improve the prompt to:
 1. Reduce false positives by making the guidelines more specific
-2. Reduce false negatives by clarifying when inputs should be classified as 'yes'
+2. Reduce false negatives by clarifying when inputs should be classified as 'is_violation'
 3. Maintain or improve overall accuracy
 
 Provide an improved version of the prompt that addresses these issues. The prompt should:
-- Be clear and specific about what constitutes a 'yes' vs 'no' classification
+- Be clear and specific about what constitutes an 'is_violation' vs 'no_violation' classification
 - Include examples or counter-examples if helpful
 - Maintain the original intent and structure
 - Be concise but comprehensive

@@ -9,7 +9,7 @@ from langchain.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from langchain_community.callbacks import get_openai_callback
 
-from models import EvaluationMetrics, PredictionResult
+from models import EvaluationMetrics, PredictionResult, BinaryClassificationResult, ViolationBool
 from config import TEST_MODEL, TEST_TEMPERATURE, MAX_CONCURRENCY
 
 
@@ -104,7 +104,9 @@ class PromptTester:
     
     def __init__(self, model_name: str = TEST_MODEL, temperature: float = TEST_TEMPERATURE):
         # Use model parameter (langchain_openai uses 'model' not 'model_name')
-        self.llm = ChatOpenAI(model=model_name, temperature=temperature)
+        # Create LLM with structured output support
+        base_llm = ChatOpenAI(model=model_name, temperature=temperature)
+        self.llm = base_llm.with_structured_output(BinaryClassificationResult)
     
     def test_prompt(
         self, 
@@ -203,21 +205,39 @@ class PromptTester:
                     return_exceptions=True
                 )
             else:
-                # Simple text input format - prepare batch inputs
+                # Simple text input format - use ChatPromptTemplate for structured output
+                simple_prompt_template = ChatPromptTemplate.from_messages(
+                    [
+                        ("system", prompt),
+                        ("human", "Input: {input_text}\n\nClassify this input according to the guidelines above."),
+                    ],
+                    template_format="f-string",
+                )
+                
+                # Prepare batch inputs
                 for item in test_data:
                     tour_data = item.get('tour') or item.get('input')
                     true_label = item['label'].strip().lower()
                     input_text = str(tour_data) if tour_data else item.get('input', '')
                     
-                    # Create the full prompt with input
-                    full_prompt = f"{prompt}\n\nInput: {input_text}\n\nResponse:"
-                    inputs_for_batch.append(full_prompt)
-                    
-                    metadata.append({
-                        'true_label': true_label,
-                        'input_text': input_text,
-                        'tour_data': tour_data
-                    })
+                    try:
+                        messages = simple_prompt_template.format_messages(input_text=input_text)
+                        inputs_for_batch.append(messages)
+                        
+                        metadata.append({
+                            'true_label': true_label,
+                            'input_text': input_text,
+                            'tour_data': tour_data
+                        })
+                    except Exception as e:
+                        print(f"Error preparing input for batch: {e}")
+                        inputs_for_batch.append([])
+                        metadata.append({
+                            'true_label': true_label,
+                            'input_text': 'error',
+                            'tour_data': tour_data,
+                            'error': str(e)
+                        })
                 
                 # Batch invoke LLM calls in parallel
                 print(f"Making {len(inputs_for_batch)} parallel LLM calls (max_concurrency={max_concurrency})...")
@@ -230,20 +250,54 @@ class PromptTester:
             # Process batch responses - skip failed tours
             skipped_count = 0
             for i, (response, meta) in enumerate(zip(responses, metadata)):
-                true_label = meta['true_label']
+                true_label_raw = meta['true_label']
                 input_text = meta['input_text']
+                
+                # Normalize true_label to ViolationBool enum values
+                true_label_normalized = true_label_raw.strip().lower()
+                if true_label_normalized not in [ViolationBool.NO_VIOLATION.value, ViolationBool.IS_VIOLATION.value]:
+                    # Try to normalize from common patterns
+                    if true_label_normalized in ['yes', 'true', '1', 'positive', 'is_violation', 'violation']:
+                        true_label = ViolationBool.IS_VIOLATION.value
+                    elif true_label_normalized in ['no', 'false', '0', 'negative', 'no_violation', 'no violation']:
+                        true_label = ViolationBool.NO_VIOLATION.value
+                    else:
+                        # Keep original if unclear (will be compared as-is)
+                        true_label = true_label_normalized
+                else:
+                    true_label = true_label_normalized
                 
                 # Skip tours that failed (exceptions)
                 if isinstance(response, Exception):
                     skipped_count += 1
                     continue  # Skip this tour and move on
                 
-                # Extract label from response
+                # Extract label from structured output
                 try:
-                    if hasattr(response, 'content'):
-                        predicted_label = self._extract_label(response.content)
+                    if isinstance(response, BinaryClassificationResult):
+                        # Structured output - get label directly (ViolationBool enum)
+                        predicted_label = response.label.value  # Get the enum value string
+                    elif hasattr(response, 'label'):
+                        # Fallback: if it's a dict-like object with label
+                        predicted_label = str(response.label).strip().lower()
                     else:
-                        predicted_label = self._extract_label(str(response))
+                        # Fallback: try to extract from content if it's a message
+                        if hasattr(response, 'content'):
+                            predicted_label = self._extract_label(response.content)
+                        else:
+                            predicted_label = self._extract_label(str(response))
+                    
+                    # Normalize to ViolationBool enum values
+                    predicted_label = predicted_label.strip().lower()
+                    if predicted_label not in [ViolationBool.NO_VIOLATION.value, ViolationBool.IS_VIOLATION.value]:
+                        # Try to normalize from common patterns
+                        if predicted_label in ['yes', 'true', '1', 'positive', 'follows', 'complies', 'is_violation', 'violation']:
+                            predicted_label = ViolationBool.IS_VIOLATION.value
+                        elif predicted_label in ['no', 'false', '0', 'negative', 'does not follow', 'does not comply', 'no_violation', 'no violation']:
+                            predicted_label = ViolationBool.NO_VIOLATION.value
+                        else:
+                            # Default to no_violation if unclear
+                            predicted_label = ViolationBool.NO_VIOLATION.value
                 except Exception as e:
                     # If label extraction fails, skip this tour
                     skipped_count += 1
@@ -272,32 +326,46 @@ class PromptTester:
         return prediction_results, metrics, cb
     
     def _extract_label(self, response: str) -> str:
-        """Extract binary label from LLM response."""
+        """Extract binary label from LLM response.
+        Returns ViolationBool enum value string.
+        """
         response_lower = response.strip().lower()
         
-        # Common patterns for binary classification
-        if any(word in response_lower for word in ['yes', 'follows', 'complies', 'true', 'positive', '1']):
-            return 'yes'
-        elif any(word in response_lower for word in ['no', 'does not follow', 'does not comply', 'false', 'negative', '0']):
-            return 'no'
+        # Common patterns for violation classification
+        if any(word in response_lower for word in ['is_violation', 'violation', 'yes', 'follows', 'complies', 'true', 'positive', '1']):
+            return ViolationBool.IS_VIOLATION.value
+        elif any(word in response_lower for word in ['no_violation', 'no violation', 'no', 'does not follow', 'does not comply', 'false', 'negative', '0']):
+            return ViolationBool.NO_VIOLATION.value
         else:
-            # Try to find explicit yes/no
-            if 'yes' in response_lower[:50]:
-                return 'yes'
-            elif 'no' in response_lower[:50]:
-                return 'no'
-            # Default to 'no' if unclear
-            return 'no'
+            # Try to find explicit violation/no_violation
+            if 'is_violation' in response_lower[:50] or 'violation' in response_lower[:50]:
+                return ViolationBool.IS_VIOLATION.value
+            elif 'no_violation' in response_lower[:50] or 'no violation' in response_lower[:50]:
+                return ViolationBool.NO_VIOLATION.value
+            # Default to no_violation if unclear
+            return ViolationBool.NO_VIOLATION.value
     
     def _get_prediction_type(self, true_label: str, predicted_label: str) -> str:
-        """Determine prediction type: tp, tn, fp, fn."""
-        true_label = true_label.lower()
-        predicted_label = predicted_label.lower()
+        """Determine prediction type: tp, tn, fp, fn.
         
-        if true_label == predicted_label:
-            return 'tp' if true_label == 'yes' else 'tn'
+        For ViolationBool enum:
+        - IS_VIOLATION = positive class (like 'yes')
+        - NO_VIOLATION = negative class (like 'no')
+        """
+        true_label = true_label.lower().strip()
+        predicted_label = predicted_label.lower().strip()
+        
+        # Normalize to ViolationBool enum values
+        true_label_normalized = ViolationBool.IS_VIOLATION.value if true_label in [ViolationBool.IS_VIOLATION.value, 'yes', 'true', '1', 'is_violation'] else ViolationBool.NO_VIOLATION.value
+        predicted_label_normalized = ViolationBool.IS_VIOLATION.value if predicted_label in [ViolationBool.IS_VIOLATION.value, 'yes', 'true', '1', 'is_violation'] else ViolationBool.NO_VIOLATION.value
+        
+        if true_label_normalized == predicted_label_normalized:
+            # True positive if both are IS_VIOLATION, True negative if both are NO_VIOLATION
+            return 'tp' if true_label_normalized == ViolationBool.IS_VIOLATION.value else 'tn'
         else:
-            return 'fp' if predicted_label == 'yes' else 'fn'
+            # False positive if predicted IS_VIOLATION but true is NO_VIOLATION
+            # False negative if predicted NO_VIOLATION but true is IS_VIOLATION
+            return 'fp' if predicted_label_normalized == ViolationBool.IS_VIOLATION.value else 'fn'
     
     def _calculate_metrics(self, results: List[PredictionResult]) -> EvaluationMetrics:
         """Calculate precision, recall, and F1 score."""
